@@ -1,0 +1,12 @@
+node_modules
+dist
+data
+*.db
+*.db-*
+.env
+.env.*
+*.priv
+*.private
+*.orgid
+test-results
+demo/out

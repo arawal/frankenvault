@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "name": "Security review of server changes",
+  "description": "Manual hook: review the server and crypto code against .kiro/steering/security.md.",
+  "version": "1",
+  "when": { "type": "userTriggered" },
+  "then": { "type": "askAgent", "prompt": "Review src/server and src/shared against .kiro/steering/security.md. List concrete violations with file and line, then fix them and add a negative test for each." }
+}

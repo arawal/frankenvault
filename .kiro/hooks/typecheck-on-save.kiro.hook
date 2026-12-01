@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "name": "Typecheck and test on save",
+  "description": "When a source or test file is saved, run the type checker and unit tests and fix failures before moving on.",
+  "version": "1",
+  "when": { "type": "fileEdited", "patterns": ["src/**/*.ts", "tests/**/*.ts"] },
+  "then": { "type": "askAgent", "prompt": "A source file changed. Run `npm run typecheck && npm test`. If anything fails, fix the cause (not the test, unless the test is wrong) and re-run until green." }
+}

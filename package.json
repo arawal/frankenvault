@@ -1,0 +1,46 @@
+{
+  "name": "frankenvault",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Frankenvault: a zero-knowledge password vault and private certificate authority whose keys live in Turnkey secure enclaves.",
+  "scripts": {
+    "dev": "tsx watch src/server/index.ts",
+    "start": "tsx src/server/index.ts",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "tsx scripts/e2e.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@peculiar/x509": "^3.1.0",
+    "@turnkey/api-key-stamper": "^0.6.20",
+    "@turnkey/crypto": "^2.14.0",
+    "@turnkey/http": "^6.9.0",
+    "@turnkey/sdk-server": "^8.11.0",
+    "@turnkey/webauthn-stamper": "^0.6.0",
+    "hono": "^4.13.21",
+    "reflect-metadata": "^0.2.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.7",
+    "fast-check": "^4.11.0",
+    "playwright": "^1.65.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arawal/frankenvault.git"
+  }
+}

@@ -1,0 +1,1 @@
+#KiroweenHackathon26 My favorite thing about Kiro: a spec turned "password manager + certificate authority on wallet enclaves" into a tested app in one session. Probe first, then spec, then code. Frankenvault keeps no master key: your passkey makes a Turnkey enclave sign, and that signature is your vault key. [repo link] [demo link]
