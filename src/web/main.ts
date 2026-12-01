@@ -88,7 +88,7 @@ function renderAuth() {
 
   const trust = h("input", { type: "checkbox", id: "trust", checked: trusted.enabled(), onchange: (e: Event) => trusted.setEnabled((e.target as HTMLInputElement).checked) });
   root.append(
-    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: keys are stored in this browser, not in a Turnkey enclave. Not secure. For trying the interface only.") : null as never,
+    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: keys are stored in this browser, not in a Turnkey enclave. Not secure. For trying the interface only.") : "",
     h("main", {},
       h("section", { class: "hero" },
         h("img", { class: "bolt", src: "/bolt.svg", alt: "" }),
@@ -118,7 +118,7 @@ function renderApp() {
   const navBtn = (id: typeof tab, label: string) => h("button", { "aria-current": tab === id ? "page" : undefined, "data-testid": "tab-" + id, onclick: () => { tab = id; renderApp(); } }, label);
   const paid = Math.max(0, sigCount - FREE_SIGS);
   root.append(
-    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: not secure. Software keys in this browser.") : null as never,
+    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: not secure. Software keys in this browser.") : "",
     h("header", { class: "top" },
       h("div", { class: "brand" }, h("img", { src: "/bolt.svg", alt: "" }), "Frankenvault"),
       h("nav", { "aria-label": "Sections" }, navBtn("vault", "Passwords"), navBtn("certs", "Certificates"), navBtn("settings", "Settings")),
