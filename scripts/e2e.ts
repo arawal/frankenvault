@@ -94,7 +94,7 @@ async function main() {
     const [dlRoot] = await Promise.all([page.waitForEvent("download"), page.click("[data-testid=dl-root]")]);
     const rootPath = join(work, "root.pem");
     await dlRoot.saveAs(rootPath);
-    const rows = page.locator("[data-testid=cert-list] li");
+    const rows = page.locator("[data-testid=cert-list] .certrow");
     for (let i = 0; i < (await rows.count()); i++) {
       const row = rows.nth(i);
       const name = (await row.locator(".title").textContent())!;

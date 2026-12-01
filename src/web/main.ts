@@ -3,11 +3,11 @@ import * as x509 from "@peculiar/x509";
 import { publicApi, type ServerConfig } from "./api";
 import { DevEnclave, TurnkeyEnclave, type Enclave } from "./enclave";
 import { Session, type Entry } from "./session";
-import { clear, copySecret, download, h, toast } from "./dom";
+import { avatar, clear, copySecret, download, feed, h, toast } from "./dom";
 import { DEFAULT_GEN, estimateBits, generatePassword, pwnedCount } from "../shared/password";
 import { totp } from "../shared/totp";
+import { daysLeft } from "../shared/pki";
 import * as trusted from "./trusted";
-import { daysLeft, summarize } from "../shared/pki";
 import type { CertItem, LoginItem, NoteItem } from "./model";
 
 const IDLE_MS = 5 * 60_000;
@@ -20,19 +20,38 @@ let enclave: Enclave;
 let session: Session | null = null;
 let tab: "vault" | "certs" | "settings" = "vault";
 let query = "";
+let selected: string | "new" | "new-note" | null = null;
 let sigCount = 0;
 let idleTimer: number | undefined;
+let totpTimer: number | undefined;
 
-/** Counts enclave signatures so users can see exactly what they are spending. */
+/** Counts enclave signatures so users can see exactly what they spend, and narrates each one. */
 function metered(e: Enclave): Enclave {
   const w = Object.create(e) as Enclave;
-  const bump = <A extends unknown[], R>(f: (...a: A) => Promise<R>) => (...a: A) => {
-    sigCount++;
-    return f.apply(e, a);
+  const wrap = <A extends unknown[], R>(f: (...a: A) => Promise<R>, label: string) => async (...a: A): Promise<R> => {
+    const waiting = feed(`Waiting for your passkey: ${label}`, "wait", 60_000);
+    try {
+      const r = await f.apply(e, a);
+      sigCount++;
+      feed(`Passkey approved. Enclave signed (${label}). Signatures used: ${sigCount}`, "enclave");
+      return r;
+    } finally {
+      waiting.remove();
+      refreshMeter();
+    }
   };
-  w.signMaster = bump(e.signMaster);
-  w.signCa = bump(e.signCa);
+  w.signMaster = wrap(e.signMaster, "unlock vault");
+  w.signCa = wrap(e.signCa, "certificate authority");
   return w;
+}
+
+function refreshMeter() {
+  const el = document.querySelector("[data-testid=sigs]");
+  if (el) el.textContent = meterText();
+}
+function meterText(): string {
+  const paid = Math.max(0, sigCount - FREE_SIGS);
+  return `${sigCount} enclave signature${sigCount === 1 ? "" : "s"}${paid ? ` (~$${(paid * SIG_PRICE).toFixed(2)})` : ""}`;
 }
 
 async function boot() {
@@ -44,7 +63,10 @@ async function boot() {
 function lock(forget = false) {
   if (forget) void session?.forgetDevice();
   session = null;
+  selected = null;
+  window.clearInterval(totpTimer);
   window.clearTimeout(idleTimer);
+  feed("Locked. Keys wiped from memory.", "info");
   renderAuth();
 }
 
@@ -67,46 +89,60 @@ async function run(btn: HTMLButtonElement | null, fn: () => Promise<void>) {
   }
 }
 
+const banner = () => (cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: software keys in this browser, not a Turnkey enclave. Not secure. For trying the interface only.") : null);
+const add = (parent: HTMLElement, ...kids: (Node | null)[]) => parent.append(...kids.filter((k): k is Node => k !== null));
+
 /* ================================ auth ================================ */
 
 function renderAuth() {
   clear(root);
   const known = Session.rememberedAccount();
-  const name = h("input", { id: "uname", autocomplete: "username", placeholder: "Your name or alias", maxlength: 64 });
-  const create = h("button", { class: "btn primary", "data-testid": "create", onclick: () => run(create, async () => {
+  const name = h("input", { id: "uname", autocomplete: "username webauthn", placeholder: "Your name or email", maxlength: 64 });
+  const create = h("button", { class: "btn primary big", "data-testid": "create", onclick: () => run(create, async () => {
     const userName = name.value.trim();
-    if (!userName) throw new Error("Pick a name first");
+    if (!userName) throw new Error("Type a name first");
     session = await Session.signUp(enclave, userName);
-    tab = "vault";
+    feed("Vault created. Your passkey is the only key to your Turnkey sub-organization.", "enclave");
+    tab = "vault"; selected = null;
     renderApp();
   }) }, "Create vault with a passkey");
-  const unlock = h("button", { class: "btn primary", "data-testid": "unlock", onclick: () => run(unlock, async () => {
+  const unlock = h("button", { class: known ? "btn primary big" : "btn ghost", "data-testid": "unlock", onclick: () => run(unlock, async () => {
     session = await Session.signIn(enclave);
-    tab = "vault";
+    tab = "vault"; selected = null;
     renderApp();
-  }) }, known ? "Unlock with passkey" : "Sign in with a passkey");
-
+  }) }, known ? "Unlock with passkey" : "I already have a vault");
   const trust = h("input", { type: "checkbox", id: "trust", checked: trusted.enabled(), onchange: (e: Event) => trusted.setEnabled((e.target as HTMLInputElement).checked) });
-  root.append(
-    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: keys are stored in this browser, not in a Turnkey enclave. Not secure. For trying the interface only.") : "",
-    h("main", {},
-      h("section", { class: "hero" },
+
+  const signin = h("div", { class: "card signin-card" },
+    h("h2", {}, known ? "Welcome back" : "Raise a vault"),
+    known
+      ? h("p", { class: "muted" }, "This device remembers your vault. One passkey touch opens it.")
+      : h("div", { class: "field" }, h("label", { for: "uname" }, "Name"), name),
+    h("div", { class: "row" }, known ? unlock : create, known ? null : unlock,
+      known ? h("button", { class: "btn small ghost", onclick: () => { Session.forget(); renderAuth(); } }, "Not me") : null),
+    h("div", { class: "row", style: "margin-top:1rem;align-items:flex-start" }, trust,
+      h("label", { for: "trust", style: "margin:0;text-transform:none;letter-spacing:0;font-weight:400;flex:1" }, "Keep this device unlocked for 12 hours. Saves Turnkey signatures. Anyone using this browser profile can open the vault. Off by default.")),
+  );
+
+  const main = h("main", {});
+  add(main,
+    h("section", { class: "hero" },
+      h("div", {},
         h("img", { class: "bolt", src: "/bolt.svg", alt: "" }),
-        h("h1", {}, "Frankenvault"),
-        h("p", { class: "muted" }, "Passwords and a private certificate authority, stitched onto Turnkey secure enclaves. Your master key is never stored anywhere."),
+        h("div", { class: "eyebrow" }, "Passwords + private CA, on Turnkey enclaves"),
+        h("h1", {}, "Your vault key is ", h("em", {}, "never stored"), "."),
+        h("p", { class: "lead" }, "Your passkey asks a secure enclave to sign. That signature is your encryption key, rebuilt on every unlock. The server holds only ciphertext. The same enclave guards your certificate authority."),
       ),
-      h("div", { class: "grid" },
-        h("div", { class: "card stitch" }, h("h2", {}, known ? "Welcome back" : "Raise a vault"), known ? h("p", { class: "muted" }, "This device remembers your vault. One passkey touch unlocks it.") : h("div", {}, h("label", { for: "uname" }, "Name"), name), h("div", { class: "row", style: "margin-top:.75rem" }, known ? unlock : create, known ? null : unlock, known ? h("button", { class: "btn small", onclick: () => { Session.forget(); renderAuth(); } }, "Not me") : null),
-          h("div", { class: "row", style: "margin-top:.75rem" }, trust, h("label", { for: "trust", style: "margin:0" }, "Keep this device unlocked for 12 hours. Saves Turnkey signatures. Anyone using this browser profile can open the vault. Off by default."))),
-        h("div", { class: "card" }, h("h2", {}, "How it stays safe"), h("ol", { class: "steps" },
-          h("li", {}, "Your passkey is the only key to your Turnkey sub-organization. Our server has no access to it."),
-          h("li", {}, "Unlocking asks the enclave to sign a fixed message. Only you can ask."),
-          h("li", {}, "That signature becomes your encryption key in this tab. It is never saved."),
-          h("li", {}, "The server stores ciphertext only."),
-        )),
-      ),
+      signin,
+    ),
+    h("section", { class: "flow", "aria-label": "How it works" },
+      h("div", {}, h("b", {}, "1 Passkey"), "Touch to approve. No master password to phish."),
+      h("div", {}, h("b", {}, "2 Enclave"), "Turnkey signs a fixed message inside secure hardware."),
+      h("div", {}, h("b", {}, "3 Vault key"), "Derived in your browser. Gone when you lock."),
+      h("div", {}, h("b", {}, "4 Ciphertext"), "The server stores only encrypted items."),
     ),
   );
+  add(root, banner(), main);
 }
 
 /* ================================ shell ================================ */
@@ -114,16 +150,17 @@ function renderAuth() {
 function renderApp() {
   if (!session) return renderAuth();
   bumpIdle();
+  window.clearInterval(totpTimer);
   clear(root);
-  const navBtn = (id: typeof tab, label: string) => h("button", { "aria-current": tab === id ? "page" : undefined, "data-testid": "tab-" + id, onclick: () => { tab = id; renderApp(); } }, label);
-  const paid = Math.max(0, sigCount - FREE_SIGS);
-  root.append(
-    cfg.mode === "dev" ? h("div", { class: "banner" }, "DEV MODE: not secure. Software keys in this browser.") : "",
+  const navBtn = (id: typeof tab, label: string) =>
+    h("button", { "aria-current": tab === id ? "page" : undefined, "data-testid": "tab-" + id, onclick: () => { tab = id; renderApp(); } }, label);
+  add(root,
+    banner(),
     h("header", { class: "top" },
       h("div", { class: "brand" }, h("img", { src: "/bolt.svg", alt: "" }), "Frankenvault"),
       h("nav", { "aria-label": "Sections" }, navBtn("vault", "Passwords"), navBtn("certs", "Certificates"), navBtn("settings", "Settings")),
       h("span", { class: "spacer" }),
-      h("span", { class: "pill", title: `Enclave signatures this session. First ${FREE_SIGS}/month are free on Turnkey, then $${SIG_PRICE} each.`, "data-testid": "sigs" }, `${sigCount} enclave signature${sigCount === 1 ? "" : "s"}${paid ? ` (~$${(paid * SIG_PRICE).toFixed(2)})` : ""}`),
+      h("span", { class: "pill meter", title: `First ${FREE_SIGS} signatures a month are free on Turnkey, then $${SIG_PRICE} each.` }, h("i", {}), h("span", { "data-testid": "sigs" }, meterText())),
       h("button", { class: "btn small", "data-testid": "lock", onclick: () => lock(true) }, "Lock"),
     ),
   );
@@ -138,65 +175,92 @@ function renderApp() {
 
 function renderVault(main: HTMLElement) {
   const s = session!;
-  const search = h("input", { type: "search", placeholder: "Search passwords and notes", "aria-label": "Search", value: query, "data-testid": "search", oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; paint(); } });
-  const list = h("ul", { class: "list", "data-testid": "item-list" });
-  const paint = () => {
+  const list = h("ul", { "data-testid": "item-list", role: "listbox", "aria-label": "Items" });
+  const pane = h("div", { class: "card", "data-testid": "detail" });
+  const search = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: query, "data-testid": "search", oninput: (e: Event) => { query = (e.target as HTMLInputElement).value; paintList(); } });
+
+  const paintList = () => {
     clear(list);
     const q = query.toLowerCase();
     const items = [...s.list("login"), ...s.list("note")].filter((e) => !q || `${e.data.title} ${"username" in e.data ? e.data.username : ""} ${"url" in e.data ? e.data.url : ""}`.toLowerCase().includes(q));
-    if (items.length === 0) list.append(h("li", { class: "muted" }, q ? "Nothing matches." : "The crypt is empty. Add your first password."));
+    if (items.length === 0) {
+      list.append(h("li", { class: "empty", style: "display:block;cursor:default" }, q ? "Nothing matches." : "The crypt is empty."));
+    }
     for (const e of items) {
-      list.append(h("li", { tabindex: 0, role: "button", onclick: () => openEditor(e), onkeydown: (ev: Event) => { if ((ev as KeyboardEvent).key === "Enter") openEditor(e); } },
-        h("span", { class: "title" }, e.data.title || "(untitled)"),
-        h("span", { class: "muted" }, "username" in e.data ? e.data.username : "secure note"),
-        h("span", { class: "spacer" }),
-        e.data.kind === "login" ? h("button", { class: "btn small", "aria-label": `Copy password for ${e.data.title}`, onclick: (ev: Event) => { ev.stopPropagation(); void copySecret((e.data as LoginItem).password, "Password"); } }, "Copy") : null,
-      ));
+      const sub = e.data.kind === "login" ? e.data.username || e.data.url : "Secure note";
+      const li = h("li", { role: "option", tabindex: 0, "aria-selected": String(selected === e.id), onclick: () => { selected = e.id; paintList(); paintPane(); }, onkeydown: (ev: Event) => { if ((ev as KeyboardEvent).key === "Enter") { selected = e.id; paintList(); paintPane(); } } },
+        avatar(e.data.title || "?"),
+        h("div", { style: "min-width:0;flex:1" }, h("div", { class: "t" }, e.data.title || "(untitled)"), h("div", { class: "s" }, sub)),
+        e.data.kind === "login" ? h("button", { class: "btn small ghost", "aria-label": `Copy password for ${e.data.title}`, onclick: (ev: Event) => { ev.stopPropagation(); void copySecret((e.data as LoginItem).password, "Password"); } }, "Copy") : null,
+      );
+      list.append(li);
     }
   };
-  main.append(
-    h("div", { class: "row", style: "margin-bottom:1rem" }, h("div", { style: "flex:1;min-width:200px" }, search),
-      h("button", { class: "btn primary", "data-testid": "new-login", onclick: () => openEditor() }, "+ Password"),
-      h("button", { class: "btn", onclick: () => openEditor(undefined, "note") }, "+ Note")),
-    h("div", { class: "card" }, list),
-  );
-  paint();
+
+  const paintPane = () => {
+    window.clearInterval(totpTimer);
+    clear(pane);
+    if (!selected) {
+      add(pane, h("div", { class: "empty" }, h("img", { class: "bolt", src: "/bolt.svg", alt: "" }), h("h3", {}, "Select an item"), h("p", {}, "Or add a new password. Everything is sealed in your browser before it leaves.")));
+      return;
+    }
+    const entry = selected.startsWith("new") ? undefined : s.entries.get(selected);
+    editor(pane, entry, selected === "new-note" ? "note" : "login", () => { selected = null; renderApp(); }, (id) => { selected = id; renderApp(); });
+  };
+
+  const left = h("div", { class: "card listpane" },
+    h("div", { class: "row", style: "flex-wrap:nowrap" }, h("div", { style: "flex:1" }, search),
+      h("button", { class: "btn primary", "data-testid": "new-login", title: "New password", onclick: () => { selected = "new"; paintList(); paintPane(); } }, "+ Add"),
+      h("button", { class: "btn", title: "New note", "aria-label": "New note", onclick: () => { selected = "new-note"; paintList(); paintPane(); } }, "Note")),
+    list);
+  add(main, h("div", { class: "split" }, left, pane));
+  paintList();
+  paintPane();
 }
 
-function openEditor(entry?: Entry, kind: "login" | "note" = "login") {
+function editor(pane: HTMLElement, entry: Entry | undefined, kind: "login" | "note", onClose: () => void, onSaved: (id: string) => void) {
   const s = session!;
   const cur = entry?.data;
   const isNote = (cur?.kind ?? kind) === "note";
   const login = cur?.kind === "login" ? cur : undefined;
   const f = {
-    title: h("input", { id: "f-title", value: cur?.title ?? "", maxlength: 120 }),
+    title: h("input", { id: "f-title", value: cur?.title ?? "", maxlength: 120, placeholder: isNote ? "Note title" : "Example Bank" }),
     url: h("input", { id: "f-url", value: login?.url ?? "", placeholder: "https://", maxlength: 500 }),
     user: h("input", { id: "f-user", value: login?.username ?? "", autocomplete: "off", maxlength: 200 }),
     pass: h("input", { id: "f-pass", type: "password", value: login?.password ?? "", autocomplete: "new-password", maxlength: 500 }),
     totp: h("input", { id: "f-totp", value: login?.totp ?? "", placeholder: "Base32 secret (optional)", autocomplete: "off", maxlength: 200 }),
     notes: h("textarea", { id: "f-notes", maxlength: 5000 }, cur && "notes" in cur ? cur.notes : ""),
   };
-  const meter = h("div", { class: "muted", "aria-live": "polite" });
-  const bar = h("div", { class: "bar" }, h("i", { style: "width:0" }));
-  const code = h("div", { class: "totp", "aria-live": "off" });
-  const updateMeter = () => {
+  const strengthBar = h("i", { style: "width:0" });
+  const strengthTxt = h("div", { class: "muted", style: "font-size:.8rem;margin-top:.3rem", "aria-live": "polite" });
+  const updateStrength = () => {
     const bits = estimateBits(f.pass.value);
-    meter.textContent = f.pass.value ? `~${bits} bits of entropy` : "";
-    (bar.firstChild as HTMLElement).setAttribute("style", `width:${Math.min(100, bits)}%`);
+    strengthTxt.textContent = f.pass.value ? `About ${bits} bits of entropy` : "";
+    strengthBar.setAttribute("style", `width:${Math.min(100, Math.round((bits / 128) * 100))}%`);
   };
-  f.pass.addEventListener("input", updateMeter);
-  updateMeter();
-  let tick: number | undefined;
+  f.pass.addEventListener("input", updateStrength);
+  updateStrength();
+
+  const code = h("div", { class: "totp" });
+  const codeBar = h("i", { style: "width:100%" });
+  const totpBox = h("div", { class: "totpbox", style: "display:none" }, code, h("div", { class: "totpbar" }, codeBar));
   const paintTotp = async () => {
-    try { code.textContent = f.totp.value.trim() ? `${await totp(f.totp.value)}  (${30 - (Math.floor(Date.now() / 1000) % 30)}s)` : ""; } catch { code.textContent = "invalid secret"; }
+    const secret = f.totp.value.trim();
+    totpBox.style.display = secret ? "flex" : "none";
+    if (!secret) return;
+    try {
+      const c = await totp(secret);
+      code.textContent = `${c.slice(0, 3)} ${c.slice(3)}`;
+      codeBar.setAttribute("style", `width:${((30 - (Math.floor(Date.now() / 1000) % 30)) / 30) * 100}%`);
+    } catch {
+      code.textContent = "invalid secret";
+    }
   };
-  tick = window.setInterval(paintTotp, 1000);
+  f.totp.addEventListener("input", () => void paintTotp());
+  totpTimer = window.setInterval(paintTotp, 1000);
   void paintTotp();
 
-  const dlg = h("dialog", { "aria-labelledby": "dlg-title" });
-  const close = () => { window.clearInterval(tick); dlg.close(); dlg.remove(); };
-  dlg.addEventListener("cancel", () => window.clearInterval(tick));
-  const gen = () => { f.pass.value = generatePassword(DEFAULT_GEN); f.pass.type = "text"; updateMeter(); };
+  const gen = () => { f.pass.value = generatePassword(DEFAULT_GEN); f.pass.type = "text"; updateStrength(); };
   const save = h("button", { class: "btn primary", "data-testid": "save-item", onclick: () => run(save, async () => {
     if (!f.title.value.trim()) throw new Error("Title is required");
     const now = Date.now();
@@ -204,42 +268,37 @@ function openEditor(entry?: Entry, kind: "login" | "note" = "login") {
     const data: LoginItem | NoteItem = isNote
       ? { kind: "note", notes: f.notes.value, ...base }
       : { kind: "login", url: f.url.value.trim(), username: f.user.value, password: f.pass.value, totp: f.totp.value.trim(), notes: f.notes.value, ...base };
-    await s.save(data, entry?.id);
-    toast("Sealed in the vault.");
-    close();
-    renderApp();
+    const saved = await s.save(data, entry?.id);
+    feed("Sealed with AES-256-GCM in your browser. Server stores ciphertext only.", "seal");
+    onSaved(saved.id);
   }) }, "Save");
   const del = entry ? h("button", { class: "btn danger", onclick: () => run(del, async () => {
     if (!confirm("Delete this item permanently?")) return;
     await s.remove(entry.id);
-    close();
-    renderApp();
+    onClose();
   }) }, "Delete") : null;
   const breach = h("button", { class: "btn small", onclick: () => run(breach, async () => {
     const n = await pwnedCount(f.pass.value);
     toast(n ? `Seen in ${n.toLocaleString()} known breaches. Change it.` : "Not found in known breaches.", n ? "err" : "ok");
   }) }, "Check breaches");
 
-  const nodes: (Node | null)[] = [
-    h("h2", { id: "dlg-title" }, entry ? "Edit" : isNote ? "New note" : "New password"),
+  add(pane,
+    h("div", { class: "row", style: "margin-bottom:1rem" }, entry ? avatar(f.title.value) : null, h("h2", { style: "margin:0" }, entry ? "Edit" : isNote ? "New note" : "New password"), h("span", { class: "spacer" }), del),
     h("div", { class: "grid" },
-      h("div", {}, h("label", { for: "f-title" }, "Title"), f.title),
-      isNote ? null : h("div", {}, h("label", { for: "f-url" }, "Website"), f.url),
-      isNote ? null : h("div", {}, h("label", { for: "f-user" }, "Username"), f.user),
-      isNote ? null : h("div", {}, h("label", { for: "f-pass" }, "Password"), f.pass, bar, meter),
+      h("div", { class: "field" }, h("label", { for: "f-title" }, "Title"), f.title),
+      isNote ? null : h("div", { class: "field" }, h("label", { for: "f-url" }, "Website"), f.url),
+      isNote ? null : h("div", { class: "field" }, h("label", { for: "f-user" }, "Username"), f.user),
     ),
-    isNote ? null : h("div", { class: "row", style: "margin:.5rem 0" },
-      h("button", { class: "btn small", "data-testid": "generate", onclick: gen }, "Generate"),
-      h("button", { class: "btn small", onclick: () => { f.pass.type = f.pass.type === "password" ? "text" : "password"; } }, "Show / hide"),
-      h("button", { class: "btn small", onclick: () => void copySecret(f.pass.value, "Password") }, "Copy"),
-      breach),
-    isNote ? null : h("div", {}, h("label", { for: "f-totp" }, "One-time code secret"), f.totp, code),
-    h("div", {}, h("label", { for: "f-notes" }, "Notes"), f.notes),
-    h("div", { class: "row", style: "margin-top:1rem" }, save, h("button", { class: "btn", onclick: close }, "Cancel"), h("span", { class: "spacer" }), del),
-  ];
-  dlg.append(...nodes.filter((n): n is Node => n !== null));
-  document.body.append(dlg);
-  dlg.showModal();
+    isNote ? null : h("div", { class: "field" }, h("label", { for: "f-pass" }, "Password"),
+      h("div", { class: "inputrow" }, f.pass,
+        h("button", { class: "btn", "data-testid": "generate", onclick: gen }, "Generate"),
+        h("button", { class: "btn", "aria-label": "Show or hide password", onclick: () => { f.pass.type = f.pass.type === "password" ? "text" : "password"; } }, "Show"),
+        h("button", { class: "btn", onclick: () => void copySecret(f.pass.value, "Password") }, "Copy")),
+      h("div", { class: "strength" }, strengthBar), strengthTxt, h("div", { style: "margin-top:.5rem" }, breach)),
+    isNote ? null : h("div", { class: "field" }, h("label", { for: "f-totp" }, "One-time code secret"), f.totp, totpBox),
+    h("div", { class: "field" }, h("label", { for: "f-notes" }, "Notes"), f.notes),
+    h("div", { class: "row" }, save, h("button", { class: "btn ghost", onclick: onClose }, "Close")),
+  );
 }
 
 /* ================================ certificates ================================ */
@@ -251,84 +310,98 @@ function renderCerts(main: HTMLElement) {
     const cn = h("input", { id: "ca-cn", value: "Frankenvault Root CA", maxlength: 64 });
     const org = h("input", { id: "ca-org", value: "My Lab", maxlength: 64 });
     const yrs = h("input", { id: "ca-years", type: "number", min: 1, max: 20, value: 10 });
-    const go = h("button", { class: "btn primary", "data-testid": "create-ca", onclick: () => run(go, async () => {
+    const go = h("button", { class: "btn primary big", "data-testid": "create-ca", onclick: () => run(go, async () => {
       await s.createCa(cn.value.trim(), org.value.trim(), Number(yrs.value));
-      toast("Root CA raised. Its key never leaves the enclave.");
+      feed("Root CA raised. Its private key never leaves the enclave.", "enclave");
       renderApp();
     }) }, "Raise the root CA");
-    main.append(h("div", { class: "card stitch" },
-      h("h2", {}, "Raise a private certificate authority"),
-      h("p", { class: "muted" }, "The root key is created inside a Turnkey enclave and can only sign when you approve with your passkey. Two approvals: create the key, then sign the root certificate."),
-      h("div", { class: "grid" }, h("div", {}, h("label", { for: "ca-cn" }, "CA name"), cn), h("div", {}, h("label", { for: "ca-org" }, "Organization"), org), h("div", {}, h("label", { for: "ca-years" }, "Valid for (years)"), yrs)),
-      h("div", { style: "margin-top:1rem" }, go)));
+    add(main, h("div", { class: "card signin-card" },
+      h("div", { class: "eyebrow" }, "Private certificate authority"),
+      h("h2", {}, "Raise a root CA inside the enclave"),
+      h("p", { class: "muted" }, "The root key is created in a Turnkey enclave and signs only when your passkey approves. Two approvals: create the key, then sign the root certificate."),
+      h("div", { class: "grid" }, h("div", { class: "field" }, h("label", { for: "ca-cn" }, "CA name"), cn), h("div", { class: "field" }, h("label", { for: "ca-org" }, "Organization"), org), h("div", { class: "field" }, h("label", { for: "ca-years" }, "Valid for (years)"), yrs)),
+      go));
     return;
   }
 
   const rootCert = new x509.X509Certificate(ca.data.rootCertPem);
   const inter = s.intermediate;
-  const left = daysLeft(rootCert.notAfter.toISOString());
-  main.append(h("div", { class: "card stitch" },
-    h("div", { class: "row" }, h("h2", { style: "margin:0" }, ca.data.title), h("span", { class: "pill good" }, "key in enclave"), h("span", { class: "pill" }, `expires in ${left} days`)),
-    h("p", { class: "muted mono" }, "SHA-256 ..."),
-    h("div", { class: "row" },
-      h("button", { class: "btn", "data-testid": "dl-root", onclick: () => download("frankenvault-root-ca.pem", ca.data.rootCertPem) }, "Download root certificate"),
-      inter ? h("span", { class: "pill good" }, "software intermediate ready (free issuance)") : h("button", { class: "btn", "data-testid": "make-inter", title: "One passkey approval. Afterwards, certificates are issued without touching Turnkey.", onclick: (e: Event) => run(e.target as HTMLButtonElement, async () => { await s.createIntermediate(); toast("Intermediate created."); renderApp(); }) }, "Create intermediate for free issuance"),
-    ),
-    h("p", { class: "muted" }, "Trust the root once on your machines or servers, then every certificate below validates."),
-  ));
-  void thumbprint(rootCert).then((t) => { const el = main.querySelector(".mono"); if (el) el.textContent = `SHA-256 ${t}`; });
+  const certs = s.list("cert") as (Entry & { data: CertItem })[];
+
+  const mkInter = h("button", { class: "btn", "data-testid": "make-inter", title: "One passkey approval. Afterwards, certificates are issued without touching Turnkey.", onclick: () => run(mkInter, async () => { await s.createIntermediate(); feed("Intermediate signed by the enclave root. Issuing is now free.", "enclave"); renderApp(); }) }, "Create intermediate (free issuing)");
+  const leaves = h("div", { class: "leaves" }, ...certs.slice(0, 4).map((c) => h("div", { class: "node leaf" }, h("div", { class: "k" }, c.data.certKind), h("div", { style: "font-weight:700" }, c.data.title))));
+  if (certs.length > 4) leaves.append(h("div", { class: "muted" }, `+ ${certs.length - 4} more`));
+  if (certs.length === 0) leaves.append(h("div", { class: "node leaf muted" }, h("div", { class: "k" }, "Certificates"), "None yet"));
+
+  const chain = h("div", { class: "chain", "data-testid": "chain" },
+    h("div", { class: "node root" },
+      h("div", { class: "k" }, "Root CA · key in enclave"), h("h3", {}, ca.data.title),
+      h("div", { class: "muted", style: "font-size:.85rem" }, `Expires in ${daysLeft(rootCert.notAfter.toISOString())} days`),
+      h("div", { class: "row", style: "margin-top:.6rem" }, h("button", { class: "btn small", "data-testid": "dl-root", onclick: () => download("frankenvault-root-ca.pem", ca.data.rootCertPem) }, "Download root"))),
+    h("div", { class: "link" }),
+    inter
+      ? h("div", { class: "node mid" }, h("div", { class: "k" }, "Intermediate · key in vault"), h("h3", {}, "Software intermediate"), h("div", { class: "muted", style: "font-size:.85rem" }, "software intermediate ready: free issuing"))
+      : h("div", { class: "node mid" }, h("div", { class: "k" }, "Optional"), h("h3", {}, "Intermediate"), h("div", { class: "muted", style: "font-size:.85rem;margin-bottom:.5rem" }, "One signature now, free certificates after."), mkInter),
+    h("div", { class: "link" }),
+    leaves,
+  );
+  add(main, h("div", { class: "card" }, chain));
 
   const cn = h("input", { id: "c-cn", placeholder: "app.internal.example", "data-testid": "c-cn", maxlength: 253 });
   const sans = h("input", { id: "c-sans", placeholder: "extra names, comma separated (DNS, IP, email)", maxlength: 1000 });
   const days = h("input", { id: "c-days", type: "number", min: 1, max: 825, value: 90 });
   const kind = h("select", { id: "c-kind" }, h("option", { value: "server" }, "Server (TLS)"), h("option", { value: "client" }, "Client (mTLS)"));
-  const via = h("select", { id: "c-via", "data-testid": "c-via" }, h("option", { value: "root" }, "Root in enclave (passkey touch, 1 signature)"), inter ? h("option", { value: "intermediate" }, "Software intermediate (free)") : null);
+  const via = h("select", { id: "c-via", "data-testid": "c-via" }, h("option", { value: "root" }, "Root in enclave · 1 signature"), inter ? h("option", { value: "intermediate" }, "Intermediate · free") : null);
   if (inter) via.value = "intermediate";
+  const hint = h("span", { class: "costhint" });
+  const setHint = () => { hint.textContent = via.value === "root" ? "Costs 1 enclave signature and a passkey touch." : "No enclave signature."; };
+  via.addEventListener("change", setHint);
+  setHint();
   const issue = h("button", { class: "btn primary", "data-testid": "issue", onclick: () => run(issue, async () => {
     if (!cn.value.trim()) throw new Error("Common name is required");
     await s.issue({ commonName: cn.value.trim(), sans: sans.value.split(",").map((x) => x.trim()).filter(Boolean), days: Number(days.value), kind: kind.value as "server" | "client", via: via.value as "root" | "intermediate" });
-    toast("Certificate issued and sealed in the vault.");
+    feed("Certificate built in your browser, key sealed in the vault.", "seal");
     renderApp();
   }) }, "Issue certificate");
-  main.append(h("div", { class: "card" }, h("h3", {}, "Issue a certificate"),
-    h("div", { class: "grid" }, h("div", {}, h("label", { for: "c-cn" }, "Common name"), cn), h("div", {}, h("label", { for: "c-sans" }, "Subject alternative names"), sans), h("div", {}, h("label", { for: "c-days" }, "Valid for (days)"), days), h("div", {}, h("label", { for: "c-kind" }, "Type"), kind), h("div", {}, h("label", { for: "c-via" }, "Signed by"), via)),
-    h("div", { style: "margin-top:1rem" }, issue)));
+  add(main, h("div", { class: "card" }, h("h3", {}, "Issue a certificate"),
+    h("div", { class: "grid" },
+      h("div", { class: "field" }, h("label", { for: "c-cn" }, "Common name"), cn), h("div", { class: "field" }, h("label", { for: "c-sans" }, "Alternative names"), sans),
+      h("div", { class: "field" }, h("label", { for: "c-days" }, "Valid for (days)"), days), h("div", { class: "field" }, h("label", { for: "c-kind" }, "Type"), kind),
+      h("div", { class: "field" }, h("label", { for: "c-via" }, "Signed by"), via)),
+    h("div", { class: "row" }, issue, hint)));
 
-  const list = h("ul", { class: "list", "data-testid": "cert-list" });
-  const certs = s.list("cert");
-  if (certs.length === 0) list.append(h("li", { class: "muted" }, "No certificates yet."));
-  for (const e of certs) list.append(certRow(e as Entry & { data: CertItem }));
-  main.append(h("div", { class: "card" }, h("h3", {}, "Certificates"), list));
+  const list = h("div", { "data-testid": "cert-list" });
+  if (certs.length === 0) list.append(h("div", { class: "empty" }, "No certificates yet."));
+  for (const e of certs) list.append(certRow(e));
+  add(main, h("div", { class: "card" }, h("h3", {}, "Certificates"), list));
 }
 
 function certRow(e: Entry & { data: CertItem }): HTMLElement {
   const d = e.data;
   const left = daysLeft(d.notAfter);
-  const cls = left < 0 ? "bad" : left < 30 ? "soon" : "ok";
-  const info = summarize(new x509.X509Certificate(d.certPem));
-  const li = h("li", { style: "flex-wrap:wrap", onclick: () => undefined },
-    h("span", { class: "title" }, d.title), h("span", { class: "badge" }, d.certKind), h("span", { class: "badge" }, d.issuedBy === "root" ? "enclave-signed" : "intermediate"),
-    h("span", { class: `badge ${cls}` }, left < 0 ? `expired ${-left}d ago` : `${left}d left`),
-    h("span", { class: "muted mono" }, info.sans.join(", ")),
-    h("span", { class: "spacer" }),
-    h("button", { class: "btn small", onclick: () => download(`${d.title}.crt`, d.certPem) }, "Cert"),
-    h("button", { class: "btn small", onclick: () => download(`${d.title}-chain.pem`, d.certPem + d.chainPem) }, "Full chain"),
-    h("button", { class: "btn small", onclick: () => download(`${d.title}.key`, d.keyPkcs8) }, "Private key"),
-    h("button", { class: "btn small danger", onclick: (ev: Event) => run(ev.target as HTMLButtonElement, async () => { if (confirm(`Delete ${d.title}?`)) { await session!.remove(e.id); renderApp(); } }) }, "Delete"),
+  const total = Math.max(1, Math.round((new Date(d.notAfter).getTime() - d.createdAt) / 86_400_000));
+  const pct = Math.max(0, Math.min(100, Math.round((left / total) * 100)));
+  const cls = left < 0 ? "bad" : left < 30 ? "soon" : "";
+  return h("div", { class: "certrow" },
+    h("div", {},
+      h("div", {}, h("span", { class: "title", style: "font-weight:700" }, d.title)),
+      h("div", { class: "muted mono", style: "margin-top:.2rem" }, d.sans.join(", "))),
+    h("div", {},
+      h("div", {}, h("span", { class: "badge" }, d.certKind), h("span", { class: `badge ${d.issuedBy === "root" ? "enc" : "mid"}` }, d.issuedBy === "root" ? "enclave-signed" : "intermediate"), h("span", { class: "muted", style: "font-size:.85rem" }, left < 0 ? `expired ${-left}d ago` : `${left} days left`)),
+      h("div", { class: `life ${cls}` }, h("i", { style: `width:${pct}%` }))),
+    h("div", { class: "row" },
+      h("button", { class: "btn small", onclick: () => download(`${d.title}.crt`, d.certPem) }, "Cert"),
+      h("button", { class: "btn small", onclick: () => download(`${d.title}-chain.pem`, d.certPem + d.chainPem) }, "Full chain"),
+      h("button", { class: "btn small", onclick: () => download(`${d.title}.key`, d.keyPkcs8) }, "Key"),
+      h("button", { class: "btn small danger", onclick: (ev: Event) => run(ev.target as HTMLButtonElement, async () => { if (confirm(`Delete ${d.title}?`)) { await session!.remove(e.id); renderApp(); } }) }, "Delete")),
   );
-  return li;
-}
-
-async function thumbprint(c: x509.X509Certificate): Promise<string> {
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", c.rawData));
-  return [...d].map((b) => b.toString(16).padStart(2, "0")).join(":");
 }
 
 /* ================================ settings ================================ */
 
 function renderSettings(main: HTMLElement) {
   const s = session!;
-  const add = h("button", { class: "btn", "data-testid": "add-passkey", onclick: () => run(add, async () => { await s.addPasskey("Backup passkey " + new Date().toISOString().slice(0, 10)); toast("Backup passkey added. It unlocks the same vault."); }) }, "Add a backup passkey");
+  const addPk = h("button", { class: "btn", "data-testid": "add-passkey", onclick: () => run(addPk, async () => { await s.addPasskey("Backup passkey " + new Date().toISOString().slice(0, 10)); toast("Backup passkey added. It unlocks the same vault."); }) }, "Add a backup passkey");
   const exp = h("button", { class: "btn", onclick: () => {
     if (!confirm("This file contains your passwords in plain text. Store it somewhere safe and delete it after use. Continue?")) return;
     download("frankenvault-export.json", JSON.stringify([...s.entries.values()].map((e) => e.data), null, 2), "application/json");
@@ -338,11 +411,13 @@ function renderSettings(main: HTMLElement) {
     await s.destroyAccount();
     lock();
   }) }, "Delete my stored vault");
-  main.append(
-    h("div", { class: "card" }, h("h3", {}, "Recovery"), h("p", { class: "muted" }, "Your vault key comes from your passkey through the enclave. Lose every passkey and the vault cannot be opened, by design. Add a backup now."), add),
-    h("div", { class: "card" }, h("h3", {}, "Spend this session"), h("p", {}, `${sigCount} enclave signature${sigCount === 1 ? "" : "s"}. Unlocking costs 1, each root-signed certificate costs 1, intermediate-signed certificates cost 0. Turnkey includes ${FREE_SIGS} free per month, then $${SIG_PRICE.toFixed(2)} each.`)),
+  add(main,
+    h("div", { class: "grid" },
+      h("div", { class: "card" }, h("h3", {}, "Recovery"), h("p", { class: "muted" }, "Your vault key comes from your passkey through the enclave. Lose every passkey and the vault cannot be opened, by design. Add a backup now."), addPk),
+      h("div", { class: "card" }, h("h3", {}, "Spend this session"), h("p", { class: "totp", style: "font-size:1.6rem;letter-spacing:0" }, meterText()),
+        h("p", { class: "muted" }, `Unlock: 1. Root-signed certificate: 1. Intermediate-signed certificate: 0. Turnkey includes ${FREE_SIGS} free a month, then $${SIG_PRICE.toFixed(2)} each.`))),
     h("div", { class: "card" }, h("h3", {}, "Your data"), h("div", { class: "row" }, exp, burn)),
-    h("div", { class: "card" }, h("h3", {}, "About this session"), h("p", { class: "muted" }, `Mode: ${cfg.mode === "dev" ? "DEV (software keys, not secure)" : "Turnkey enclave"}. Vault ID: `), h("p", { class: "mono" }, s.subOrgId)),
+    h("div", { class: "card" }, h("h3", {}, "This session"), h("p", { class: "muted" }, `Mode: ${cfg.mode === "dev" ? "DEV (software keys, not secure)" : "Turnkey enclave"}`), h("div", { class: "muted", style: "font-size:.8rem" }, "Vault ID"), h("div", { class: "mono" }, s.subOrgId)),
   );
 }
 

@@ -52,3 +52,25 @@ export async function copySecret(value: string, label: string) {
     }
   }, 30_000);
 }
+
+/** Live activity feed: tells the user what just happened to their data and keys. */
+export function feed(msg: string, kind: "enclave" | "seal" | "wait" | "info" = "info", ttlMs = 6000) {
+  let box = document.getElementById("feed");
+  if (!box) {
+    box = h("div", { id: "feed", "aria-live": "polite" });
+    document.body.append(box);
+  }
+  const ev = h("div", { class: `ev ${kind}` }, msg);
+  box.append(ev);
+  while (box.children.length > 4) box.firstChild?.remove();
+  window.setTimeout(() => ev.remove(), ttlMs);
+  return ev;
+}
+
+export function avatar(title: string): HTMLElement {
+  let hash = 0;
+  for (const c of title) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+  const el = h("div", { class: "avatar", "aria-hidden": "true" }, (title.trim()[0] ?? "?").toUpperCase());
+  el.setAttribute("style", `background:hsl(${hash % 360} 85% 68%)`);
+  return el;
+}
