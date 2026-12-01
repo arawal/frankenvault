@@ -1,0 +1,23 @@
+# One-click free deploy: https://render.com/deploy?repo=https://github.com/arawal/frankenvault
+# Free instances sleep when idle and have an ephemeral disk, so stored (encrypted) items reset on redeploy.
+services:
+  - type: web
+    name: frankenvault
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: FV_TRUST_PROXY
+        value: "1"
+      - key: FV_MAX_ACCOUNTS
+        value: "50"
+      - key: FV_SIGNUPS_PER_HOUR
+        value: "3"
+      - key: TURNKEY_API_BASE_URL
+        value: https://api.preprod.turnkey.engineering
+      - key: TURNKEY_ORGANIZATION_ID
+        sync: false
+      - key: TURNKEY_API_PUBLIC_KEY
+        sync: false
+      - key: TURNKEY_API_PRIVATE_KEY
+        sync: false
