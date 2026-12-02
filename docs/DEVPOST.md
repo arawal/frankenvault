@@ -60,4 +60,7 @@ TypeScript, Vite, Hono, SQLite (`node:sqlite`), Turnkey (`@turnkey/sdk-server`, 
 
 ## Try it
 
-Repo: see README. Judges without Turnkey credentials: `FV_MODE=dev npm start` (clearly labelled insecure software keys).
+Live app: https://frankenvault.onrender.com/ (Chrome or Safari; approve the passkey prompt; first load can take 30 seconds)
+Repo: https://github.com/arawal/frankenvault
+Demo video: https://youtu.be/L3WrlQCBZco
+Judges without Turnkey credentials: `FV_MODE=dev npm start` (clearly labelled insecure software keys).

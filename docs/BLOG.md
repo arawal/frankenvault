@@ -25,3 +25,10 @@ A virtual WebAuthn authenticator driven over the Chrome DevTools Protocol lets P
 ## What Kiro did
 
 Kiro Crew ran the loop: it read the contest rules, probed the API, wrote a spec, built the code, ran tests, and recorded the demo. The spec and steering files in `.kiro/` kept it on a security-first path. See the repo for the details and the cost model, including where Turnkey's free tier and wallet cap bite.
+
+## Links
+
+- Demo video (2 minutes, no audio): https://youtu.be/L3WrlQCBZco
+- Try it live: https://frankenvault.onrender.com/ (first load can take about 30 seconds on the free plan)
+- Source, MIT licensed: https://github.com/arawal/frankenvault
+- Cost model and threat model: `docs/COST.md` and `docs/SECURITY.md` in the repo
